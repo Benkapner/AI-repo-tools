@@ -34,7 +34,7 @@ import sys
 from pathlib import Path
 
 PROMPT_TEMPLATE = Path(__file__).resolve().parent.parent / "prompts" / "release-analyze.md"
-MODEL = "gemini-2.5-pro"
+MODEL = "gemini-3.1-pro-preview"
 MAX_DIFF_CHARS = 100_000
 
 
