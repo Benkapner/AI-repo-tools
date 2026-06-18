@@ -55,28 +55,33 @@ An LLM-powered reviewer that scans PR diffs exclusively for unnecessary complexi
 
 ## Installation
 
+### Prerequisites (shared by all tools)
+
+1. **Install the [art-release](https://github.com/apps/art-release) GitHub App** on your repo
+2. **Add these secrets** (org-level or per-repo):
+   - `ART_GCP_WIF_PROVIDER` — GCP Workload Identity Federation provider
+   - `ART_GCP_PROJECT_ID` — GCP project with Claude models enabled
+   - `ART_APP_ID` — art-release GitHub App ID
+   - `ART_APP_PRIVATE_KEY` — art-release GitHub App private key
+
 ### `/release`
 
-1. **Add your Gemini API key** as a repository or organization secret named `GEMINI_API_KEY`
-
-2. **Copy the caller workflow** to your repo:
+1. **Copy the caller workflow** to your repo:
    ```bash
    mkdir -p .github/workflows
    cp caller-template/release.yml .github/workflows/release.yml
    ```
    Or copy the contents of [`caller-template/release.yml`](caller-template/release.yml) manually.
 
-3. **Ensure your repo has:**
+2. **Ensure your repo has:**
    - A version in `pyproject.toml` or `package.json`
    - A `CHANGELOG.md` (will be created if missing)
 
-4. **If using branch protection:** Add `github-actions[bot]` to the bypass list so the agent can push version commits to main.
+3. **If using branch protection:** Add `art-release[bot]` to the bypass list so the agent can push version commits to main.
 
 ### `/complexity-review`
 
-1. **Add your Gemini API key** as a repository or organization secret named `GEMINI_API_KEY` (skip if already done for `/release`)
-
-2. **Copy the caller workflow** to your repo:
+1. **Copy the caller workflow** to your repo:
    ```bash
    mkdir -p .github/workflows
    cp caller-template/complexity-review.yml .github/workflows/complexity-review.yml
