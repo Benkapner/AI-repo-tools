@@ -1,9 +1,14 @@
 # Copy this file to your repo's .github/workflows/release.yml
 #
 # Prerequisites:
-#   1. Add GEMINI_API_KEY as a repo or org secret
-#   2. Ensure your repo has a version in pyproject.toml or package.json
-#   3. If using branch protection, add github-actions[bot] to the bypass list
+#   1. Install the art-release GitHub App on the repo (https://github.com/apps/art-release)
+#   2. Add these secrets (org-level or per-repo):
+#      - ART_GCP_WIF_PROVIDER  (GCP Workload Identity Federation provider)
+#      - ART_GCP_PROJECT_ID    (GCP project with Claude models enabled)
+#      - ART_APP_ID            (art-release GitHub App ID)
+#      - ART_APP_PRIVATE_KEY   (art-release GitHub App private key)
+#   3. Ensure your repo has a version in pyproject.toml or package.json
+#   4. If using branch protection, add art-release[bot] to the bypass list
 #
 # Usage (on any merged PR):
 #   /release          - Propose changelog entries and version bump
@@ -32,6 +37,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      id-token: write
     with:
       comment_body: ${{ github.event.comment.body }}
       comment_user: ${{ github.event.comment.user.login }}
@@ -39,4 +45,7 @@ jobs:
       repo: ${{ github.repository }}
       labels_json: ${{ toJSON(github.event.issue.labels.*.name) }}
     secrets:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GCP_WIF_PROVIDER: ${{ secrets.ART_GCP_WIF_PROVIDER }}
+      GCP_PROJECT_ID: ${{ secrets.ART_GCP_PROJECT_ID }}
+      APP_ID: ${{ secrets.ART_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.ART_APP_PRIVATE_KEY }}

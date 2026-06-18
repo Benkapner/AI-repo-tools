@@ -20,7 +20,13 @@ on:
         type: string
         description: "JSON array of label names on the PR/issue"
     secrets:
-      GEMINI_API_KEY:
+      GCP_WIF_PROVIDER:
+        required: true
+      GCP_PROJECT_ID:
+        required: true
+      APP_ID:
+        required: true
+      APP_PRIVATE_KEY:
         required: true
 
 jobs:
@@ -33,12 +39,22 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      id-token: write
     env:
-      GH_TOKEN: ${{ github.token }}
       PR_NUMBER: ${{ inputs.pr_number }}
       REPO: ${{ inputs.repo }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
+      - name: Generate GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Set GH_TOKEN
+        run: echo "GH_TOKEN=${{ steps.app-token.outputs.token }}" >> "$GITHUB_ENV"
+
       - name: Determine action
         id: action
         run: |
@@ -105,6 +121,19 @@ jobs:
       - name: Set up Python
         if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
         run: uv python install 3.12
+
+      - name: Authenticate to GCP via WIF
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Set Vertex AI env vars
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        run: |
+          echo "CLOUD_ML_REGION=us-east5" >> "$GITHUB_ENV"
+          echo "ANTHROPIC_VERTEX_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}" >> "$GITHUB_ENV"
 
       # --- PROPOSE / REVISE ---
 
