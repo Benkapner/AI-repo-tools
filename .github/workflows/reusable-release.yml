@@ -1,0 +1,350 @@
+name: Reusable Release
+
+on:
+  workflow_call:
+    inputs:
+      comment_body:
+        required: true
+        type: string
+      comment_user:
+        required: true
+        type: string
+      pr_number:
+        required: true
+        type: number
+      repo:
+        required: true
+        type: string
+      labels_json:
+        required: true
+        type: string
+        description: "JSON array of label names on the PR/issue"
+    secrets:
+      GEMINI_API_KEY:
+        required: true
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ inputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ inputs.pr_number }}
+      REPO: ${{ inputs.repo }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - name: Determine action
+        id: action
+        run: |
+          set -euo pipefail
+          BODY="${{ inputs.comment_body }}"
+          LABELS='${{ inputs.labels_json }}'
+          HAS_PENDING=$(echo "$LABELS" | python3 -c "import sys,json; print('true' if 'release-pending' in json.load(sys.stdin) else 'false')")
+
+          if [ "$BODY" = "/release" ]; then
+            echo "action=propose" >> "$GITHUB_OUTPUT"
+          elif [ "$BODY" = "/release-confirm" ] && [ "$HAS_PENDING" = "true" ]; then
+            echo "action=confirm" >> "$GITHUB_OUTPUT"
+          elif [ "$BODY" = "/release-cancel" ] && [ "$HAS_PENDING" = "true" ]; then
+            echo "action=cancel" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_PENDING" = "true" ]; then
+            echo "action=revise" >> "$GITHUB_OUTPUT"
+          else
+            echo "action=skip" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip if not relevant
+        if: steps.action.outputs.action == 'skip'
+        run: echo "No release action needed. Exiting."
+
+      - name: Check PR is merged
+        if: steps.action.outputs.action != 'skip'
+        run: |
+          set -euo pipefail
+          MERGED=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergedAt --jq '.mergedAt')
+          if [ "$MERGED" = "null" ] || [ -z "$MERGED" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$REPO" \
+              --body "Release failed: this PR is not merged."
+            exit 1
+          fi
+
+      - name: Handle cancel
+        if: steps.action.outputs.action == 'cancel'
+        run: |
+          set -euo pipefail
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "release-pending" 2>/dev/null || true
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body "Release cancelled."
+
+      - name: Checkout calling repo
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repo }}
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+          path: target-repo
+
+      - name: Checkout AI-repo-tools
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
+        uses: actions/checkout@v4
+        with:
+          repository: Benkapner/AI-repo-tools
+          path: tools
+
+      - name: Install uv
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
+        uses: astral-sh/setup-uv@v6
+
+      - name: Set up Python
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
+        run: uv python install 3.12
+
+      # --- PROPOSE / REVISE ---
+
+      - name: Get PR diff
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        run: |
+          set -euo pipefail
+          gh pr diff "$PR_NUMBER" --repo "$REPO" > /tmp/pr-diff.txt
+          echo "Diff size: $(wc -c < /tmp/pr-diff.txt) bytes"
+
+      - name: Get PR info
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        id: pr-info
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body --jq '.title' > /tmp/pr-title.txt
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body --jq '.body' > /tmp/pr-body.txt
+
+      - name: Get previous proposal and feedback
+        if: steps.action.outputs.action == 'revise'
+        id: revision-context
+        run: |
+          set -euo pipefail
+          COMMENTS=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json comments --jq '.comments')
+
+          PREV_PROPOSAL=$(echo "$COMMENTS" | python3 -c "
+          import sys, json, re
+          comments = json.load(sys.stdin)
+          for c in reversed(comments):
+              if '<!-- release-proposal' in c.get('body', ''):
+                  match = re.search(r'<!-- release-proposal (.*?) -->', c['body'], re.DOTALL)
+                  if match:
+                      print(match.group(1))
+                      break
+          " || echo "")
+
+          echo "$PREV_PROPOSAL" > /tmp/prev-proposal.txt
+
+          FEEDBACK="${{ inputs.comment_body }}"
+          echo "$FEEDBACK" > /tmp/user-feedback.txt
+
+      - name: Analyze PR
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        id: analyze
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=""
+          if [ "${{ steps.action.outputs.action }}" = "revise" ]; then
+            PREV=$(cat /tmp/prev-proposal.txt)
+            FEEDBACK=$(cat /tmp/user-feedback.txt)
+            if [ -n "$PREV" ]; then
+              EXTRA_ARGS="--previous-proposal '$PREV' --user-feedback '$FEEDBACK'"
+            fi
+          fi
+
+          PR_TITLE=$(cat /tmp/pr-title.txt)
+          PR_DESC=$(cat /tmp/pr-body.txt)
+
+          eval uv run tools/scripts/analyze_pr.py \
+            --pr-title "'$PR_TITLE'" \
+            --pr-description "'$PR_DESC'" \
+            --pr-diff-file /tmp/pr-diff.txt \
+            $EXTRA_ARGS \
+            --output /tmp/proposal.json
+
+      - name: Compute new version
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        id: version
+        run: |
+          set -euo pipefail
+          cd target-repo
+          BUMP_TYPE=$(python3 -c "import json; print(json.load(open('/tmp/proposal.json'))['bump_type'])")
+
+          if [ -f pyproject.toml ]; then
+            CURRENT=$(grep -m1 '^version' pyproject.toml | sed 's/.*"\(.*\)"/\1/')
+          elif [ -f package.json ]; then
+            CURRENT=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          else
+            echo "No version file found" >&2
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          if [ "$BUMP_TYPE" = "major" ]; then
+            NEW="$((MAJOR + 1)).0.0"
+          elif [ "$BUMP_TYPE" = "minor" ]; then
+            NEW="${MAJOR}.$((MINOR + 1)).0"
+          else
+            NEW="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          fi
+
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          echo "new=$NEW" >> "$GITHUB_OUTPUT"
+          echo "bump=$BUMP_TYPE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NEW" >> "$GITHUB_OUTPUT"
+
+      - name: Post proposal comment
+        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
+        run: |
+          set -euo pipefail
+          PROPOSAL=$(cat /tmp/proposal.json)
+          NEW_VERSION="${{ steps.version.outputs.new }}"
+          BUMP="${{ steps.version.outputs.bump }}"
+          TAG="${{ steps.version.outputs.tag }}"
+          CURRENT="${{ steps.version.outputs.current }}"
+
+          ENTRIES=$(python3 -c "
+          import json
+          data = json.load(open('/tmp/proposal.json'))
+          sections = {}
+          for e in data['entries']:
+              sections.setdefault(e['section'], []).append(e['description'])
+          order = ['Added', 'Changed', 'Fixed', 'Removed']
+          for s in order:
+              if s in sections:
+                  print(f'### {s}')
+                  for d in sections[s]:
+                      print(f'- {d}')
+                  print()
+          ")
+
+          ACTION_LABEL="Proposed"
+          if [ "${{ steps.action.outputs.action }}" = "revise" ]; then
+            ACTION_LABEL="Revised"
+          fi
+
+          BODY=$(cat <<COMMENT_EOF
+          📦 **${ACTION_LABEL} release: ${TAG}** (${BUMP}, ${CURRENT} → ${NEW_VERSION})
+
+          ${ENTRIES}
+
+          ---
+          Reply with changes you'd like, or comment \`/release-confirm\` to proceed.
+          To cancel, comment \`/release-cancel\`.
+
+          <!-- release-proposal ${PROPOSAL} -->
+          COMMENT_EOF
+          )
+
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$BODY"
+
+          gh label create "release-pending" --repo "$REPO" \
+            --description "Release proposal awaiting confirmation" --color "FBCA04" \
+            --force 2>/dev/null || true
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "release-pending"
+
+      # --- CONFIRM ---
+
+      - name: Read confirmed proposal
+        if: steps.action.outputs.action == 'confirm'
+        id: confirmed
+        run: |
+          set -euo pipefail
+          COMMENTS=$(gh pr view "$PR_NUMBER" --repo "$REPO" --json comments --jq '.comments')
+
+          PROPOSAL=$(echo "$COMMENTS" | python3 -c "
+          import sys, json, re
+          comments = json.load(sys.stdin)
+          for c in reversed(comments):
+              if '<!-- release-proposal' in c.get('body', ''):
+                  match = re.search(r'<!-- release-proposal (.*?) -->', c['body'], re.DOTALL)
+                  if match:
+                      print(match.group(1))
+                      break
+          ")
+
+          if [ -z "$PROPOSAL" ]; then
+            gh pr comment "$PR_NUMBER" --repo "$REPO" \
+              --body "Release failed: no proposal found. Run \`/release\` first."
+            exit 1
+          fi
+
+          echo "$PROPOSAL" > /tmp/proposal.json
+
+      - name: Check tag does not exist
+        if: steps.action.outputs.action == 'confirm'
+        run: |
+          set -euo pipefail
+          cd target-repo
+          BUMP_TYPE=$(python3 -c "import json; print(json.load(open('/tmp/proposal.json'))['bump_type'])")
+
+          if [ -f pyproject.toml ]; then
+            CURRENT=$(grep -m1 '^version' pyproject.toml | sed 's/.*"\(.*\)"/\1/')
+          elif [ -f package.json ]; then
+            CURRENT=$(python3 -c "import json; print(json.load(open('package.json'))['version'])")
+          else
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$CURRENT"
+          if [ "$BUMP_TYPE" = "major" ]; then
+            NEW="$((MAJOR + 1)).0.0"
+          elif [ "$BUMP_TYPE" = "minor" ]; then
+            NEW="${MAJOR}.$((MINOR + 1)).0"
+          else
+            NEW="${MAJOR}.${MINOR}.$((PATCH + 1))"
+          fi
+          TAG="v$NEW"
+
+          if git tag -l "$TAG" | grep -q "$TAG"; then
+            gh pr comment "$PR_NUMBER" --repo "$REPO" \
+              --body "Release skipped: tag \`$TAG\` already exists."
+            exit 1
+          fi
+
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "NEW_VERSION=$NEW" >> "$GITHUB_ENV"
+
+      - name: Configure git
+        if: steps.action.outputs.action == 'confirm'
+        run: |
+          cd target-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Run release
+        if: steps.action.outputs.action == 'confirm'
+        run: |
+          set -euo pipefail
+          cd target-repo
+          uv run ../tools/scripts/release.py \
+            --entries /tmp/proposal.json \
+            --root .
+
+      - name: Push release
+        if: steps.action.outputs.action == 'confirm'
+        run: |
+          cd target-repo
+          git push origin main --tags
+
+      - name: Comment success and clean up
+        if: steps.action.outputs.action == 'confirm' && success()
+        run: |
+          set -euo pipefail
+          gh pr comment "$PR_NUMBER" --repo "$REPO" \
+            --body "Released \`${{ env.TAG }}\`. Publish workflow triggered."
+          gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "release-pending" 2>/dev/null || true
+
+      - name: Comment failure
+        if: failure() && steps.action.outputs.action != 'skip' && steps.action.outputs.action != 'cancel'
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$REPO" \
+            --body "Release failed. Check the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details." || true

@@ -1,0 +1,42 @@
+# Copy this file to your repo's .github/workflows/release.yml
+#
+# Prerequisites:
+#   1. Add GEMINI_API_KEY as a repo or org secret
+#   2. Ensure your repo has a version in pyproject.toml or package.json
+#   3. If using branch protection, add github-actions[bot] to the bypass list
+#
+# Usage (on any merged PR):
+#   /release          - Propose changelog entries and version bump
+#   /release-confirm  - Execute the release after reviewing the proposal
+#   /release-cancel   - Cancel a pending release proposal
+
+name: Release
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && github.event.comment.user.type != 'Bot'
+        && (
+          github.event.comment.author_association == 'OWNER'
+          || github.event.comment.author_association == 'MEMBER'
+          || github.event.comment.author_association == 'COLLABORATOR'
+        )
+    uses: Benkapner/AI-repo-tools/.github/workflows/reusable-release.yml@main
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    with:
+      comment_body: ${{ github.event.comment.body }}
+      comment_user: ${{ github.event.comment.user.login }}
+      pr_number: ${{ github.event.issue.number }}
+      repo: ${{ github.repository }}
+      labels_json: ${{ toJSON(github.event.issue.labels.*.name) }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
