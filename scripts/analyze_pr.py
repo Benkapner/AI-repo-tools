@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["anthropic[vertex]>=0.40"]
+# dependencies = ["google-genai>=1.0"]
 # ///
 """Analyze a PR diff and propose changelog entries + version bump type.
 
@@ -21,8 +21,7 @@ Usage:
         --user-feedback "remove the second entry" \
         --output proposal.json
 
-Authenticates via GCP Application Default Credentials (Workload Identity Federation).
-Set CLOUD_ML_REGION and ANTHROPIC_VERTEX_PROJECT_ID env vars.
+Requires GEMINI_API_KEY environment variable.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ import sys
 from pathlib import Path
 
 PROMPT_TEMPLATE = Path(__file__).resolve().parent.parent / "prompts" / "release-analyze.md"
-MODEL = "claude-sonnet-4-20250514"
+MODEL = "gemini-2.5-pro"
 MAX_DIFF_CHARS = 100_000
 
 
@@ -63,20 +62,20 @@ def build_revision_context(previous_proposal: str | None, user_feedback: str | N
 
 
 def call_llm(prompt: str) -> str:
-    import anthropic
+    from google import genai
+    from google.genai import types
 
-    region = os.environ.get("CLOUD_ML_REGION", "us-east5")
-    project_id = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")
-    if not project_id:
-        sys.exit("Set ANTHROPIC_VERTEX_PROJECT_ID environment variable.")
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        sys.exit("Set GEMINI_API_KEY environment variable.")
 
-    client = anthropic.AnthropicVertex(region=region, project_id=project_id)
-    message = client.messages.create(
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
         model=MODEL,
-        max_tokens=4096,
-        messages=[{"role": "user", "content": prompt}],
+        contents=prompt,
+        config=types.GenerateContentConfig(temperature=0.2),
     )
-    return message.content[0].text
+    return response.text or ""
 
 
 def parse_response(text: str) -> dict:
@@ -130,7 +129,7 @@ def main() -> None:
         pr_diff=pr_diff,
     )
 
-    print("Calling Claude via Vertex AI...", file=sys.stderr)
+    print("Calling Gemini...", file=sys.stderr)
     response_text = call_llm(prompt)
 
     proposal = parse_response(response_text)

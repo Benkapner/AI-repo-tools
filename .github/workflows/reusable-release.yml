@@ -20,9 +20,7 @@ on:
         type: string
         description: "JSON array of label names on the PR/issue"
     secrets:
-      GCP_WIF_PROVIDER:
-        required: true
-      GCP_PROJECT_ID:
+      GEMINI_API_KEY:
         required: true
       APP_ID:
         required: true
@@ -39,7 +37,6 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-      id-token: write
     env:
       PR_NUMBER: ${{ inputs.pr_number }}
       REPO: ${{ inputs.repo }}
@@ -63,11 +60,11 @@ jobs:
           LABELS='${{ inputs.labels_json }}'
           HAS_PENDING=$(echo "$LABELS" | python3 -c "import sys,json; print('true' if 'release-pending' in json.load(sys.stdin) else 'false')")
 
-          if [ "$BODY" = "/release" ]; then
+          if [ "$BODY" = "/art-release" ]; then
             echo "action=propose" >> "$GITHUB_OUTPUT"
-          elif [ "$BODY" = "/release-confirm" ] && [ "$HAS_PENDING" = "true" ]; then
+          elif [ "$BODY" = "/art-release-confirm" ] && [ "$HAS_PENDING" = "true" ]; then
             echo "action=confirm" >> "$GITHUB_OUTPUT"
-          elif [ "$BODY" = "/release-cancel" ] && [ "$HAS_PENDING" = "true" ]; then
+          elif [ "$BODY" = "/art-release-cancel" ] && [ "$HAS_PENDING" = "true" ]; then
             echo "action=cancel" >> "$GITHUB_OUTPUT"
           elif [ "$HAS_PENDING" = "true" ]; then
             echo "action=revise" >> "$GITHUB_OUTPUT"
@@ -122,18 +119,9 @@ jobs:
         if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise' || steps.action.outputs.action == 'confirm'
         run: uv python install 3.12
 
-      - name: Authenticate to GCP via WIF
+      - name: Set Gemini API key
         if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
-        uses: google-github-actions/auth@v2
-        with:
-          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
-          project_id: ${{ secrets.GCP_PROJECT_ID }}
-
-      - name: Set Vertex AI env vars
-        if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
-        run: |
-          echo "CLOUD_ML_REGION=us-east5" >> "$GITHUB_ENV"
-          echo "ANTHROPIC_VERTEX_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}" >> "$GITHUB_ENV"
+        run: echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" >> "$GITHUB_ENV"
 
       # --- PROPOSE / REVISE ---
 
@@ -266,8 +254,8 @@ jobs:
           ${ENTRIES}
 
           ---
-          Reply with changes you'd like, or comment \`/release-confirm\` to proceed.
-          To cancel, comment \`/release-cancel\`.
+          Reply with changes you'd like, or comment \`/art-release-confirm\` to proceed.
+          To cancel, comment \`/art-release-cancel\`.
 
           <!-- release-proposal ${PROPOSAL} -->
           COMMENT_EOF
@@ -302,7 +290,7 @@ jobs:
 
           if [ -z "$PROPOSAL" ]; then
             gh pr comment "$PR_NUMBER" --repo "$REPO" \
-              --body "Release failed: no proposal found. Run \`/release\` first."
+              --body "Release failed: no proposal found. Run \`/art-release\` first."
             exit 1
           fi
 
