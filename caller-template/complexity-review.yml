@@ -1,0 +1,36 @@
+# Copy this file to your repo's .github/workflows/complexity-review.yml
+#
+# Prerequisites:
+#   1. Add GEMINI_API_KEY as a repo or org secret
+#
+# Usage (on any open PR):
+#   /complexity-review  - Review PR diff for over-engineering
+
+name: Complexity Review
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  complexity-review:
+    if: >-
+      github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && github.event.comment.user.type != 'Bot'
+        && (
+          github.event.comment.author_association == 'OWNER'
+          || github.event.comment.author_association == 'MEMBER'
+          || github.event.comment.author_association == 'COLLABORATOR'
+        )
+    uses: Benkapner/AI-repo-tools/.github/workflows/reusable-complexity-review.yml@main
+    permissions:
+      pull-requests: write
+      issues: write
+    with:
+      comment_body: ${{ github.event.comment.body }}
+      comment_user: ${{ github.event.comment.user.login }}
+      pr_number: ${{ github.event.issue.number }}
+      repo: ${{ github.repository }}
+    secrets:
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
