@@ -168,24 +168,20 @@ jobs:
         id: analyze
         run: |
           set -euo pipefail
-          EXTRA_ARGS=""
+          ARGS=(
+            --pr-title "$(cat /tmp/pr-title.txt)"
+            --pr-description "$(cat /tmp/pr-body.txt)"
+            --pr-diff-file /tmp/pr-diff.txt
+            --output /tmp/proposal.json
+          )
           if [ "${{ steps.action.outputs.action }}" = "revise" ]; then
             PREV=$(cat /tmp/prev-proposal.txt)
             FEEDBACK=$(cat /tmp/user-feedback.txt)
             if [ -n "$PREV" ]; then
-              EXTRA_ARGS="--previous-proposal '$PREV' --user-feedback '$FEEDBACK'"
+              ARGS+=(--previous-proposal "$PREV" --user-feedback "$FEEDBACK")
             fi
           fi
-
-          PR_TITLE=$(cat /tmp/pr-title.txt)
-          PR_DESC=$(cat /tmp/pr-body.txt)
-
-          eval uv run tools/scripts/analyze_pr.py \
-            --pr-title "'$PR_TITLE'" \
-            --pr-description "'$PR_DESC'" \
-            --pr-diff-file /tmp/pr-diff.txt \
-            $EXTRA_ARGS \
-            --output /tmp/proposal.json
+          uv run tools/scripts/analyze_pr.py "${ARGS[@]}"
 
       - name: Compute new version
         if: steps.action.outputs.action == 'propose' || steps.action.outputs.action == 'revise'
