@@ -1,0 +1,143 @@
+name: Reusable Complexity Review
+
+on:
+  workflow_call:
+    inputs:
+      comment_body:
+        required: true
+        type: string
+      comment_user:
+        required: true
+        type: string
+      pr_number:
+        required: true
+        type: number
+      repo:
+        required: true
+        type: string
+    secrets:
+      GCP_WIF_PROVIDER:
+        required: true
+      GCP_PROJECT_ID:
+        required: true
+      APP_ID:
+        required: true
+      APP_PRIVATE_KEY:
+        required: true
+
+jobs:
+  complexity-review:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+      id-token: write
+    env:
+      PR_NUMBER: ${{ inputs.pr_number }}
+      REPO: ${{ inputs.repo }}
+    steps:
+      - name: Check command
+        id: check
+        run: |
+          BODY="${{ inputs.comment_body }}"
+          if [ "$BODY" = "/complexity-review" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Skip if not relevant
+        if: steps.check.outputs.run == 'false'
+        run: echo "Not a /complexity-review command. Skipping."
+
+      - name: Generate GitHub App token
+        if: steps.check.outputs.run == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: Set GH_TOKEN
+        if: steps.check.outputs.run == 'true'
+        run: echo "GH_TOKEN=${{ steps.app-token.outputs.token }}" >> "$GITHUB_ENV"
+
+      - name: Checkout AI-repo-tools
+        if: steps.check.outputs.run == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Benkapner/AI-repo-tools
+          path: tools
+
+      - name: Install uv
+        if: steps.check.outputs.run == 'true'
+        uses: astral-sh/setup-uv@v6
+
+      - name: Set up Python
+        if: steps.check.outputs.run == 'true'
+        run: uv python install 3.12
+
+      - name: Authenticate to GCP via WIF
+        if: steps.check.outputs.run == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Set Vertex AI env vars
+        if: steps.check.outputs.run == 'true'
+        run: |
+          echo "CLOUD_ML_REGION=us-east5" >> "$GITHUB_ENV"
+          echo "ANTHROPIC_VERTEX_PROJECT_ID=${{ secrets.GCP_PROJECT_ID }}" >> "$GITHUB_ENV"
+
+      - name: Get PR diff
+        if: steps.check.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          gh pr diff "$PR_NUMBER" --repo "$REPO" > /tmp/pr-diff.txt
+          echo "Diff size: $(wc -c < /tmp/pr-diff.txt) bytes"
+
+      - name: Get PR info
+        if: steps.check.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body --jq '.title' > /tmp/pr-title.txt
+          gh pr view "$PR_NUMBER" --repo "$REPO" --json title,body --jq '.body' > /tmp/pr-body.txt
+
+      - name: Run complexity review
+        if: steps.check.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          PR_TITLE=$(cat /tmp/pr-title.txt)
+          PR_DESC=$(cat /tmp/pr-body.txt)
+
+          uv run tools/scripts/complexity_review.py \
+            --pr-title "$PR_TITLE" \
+            --pr-description "$PR_DESC" \
+            --pr-diff-file /tmp/pr-diff.txt \
+            --output /tmp/review.txt
+
+      - name: Post review comment
+        if: steps.check.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          REVIEW=$(cat /tmp/review.txt)
+
+          BODY=$(cat <<COMMENT_EOF
+          🔍 **Complexity Review** — over-engineering check
+
+          $REVIEW
+
+          ---
+          _Reviewed by [AI Repo Tools](https://github.com/Benkapner/AI-repo-tools) · `/complexity-review`_
+          COMMENT_EOF
+          )
+
+          gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$BODY"
+
+      - name: Comment failure
+        if: failure() && steps.check.outputs.run == 'true'
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$REPO" \
+            --body "Complexity review failed. Check the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details." || true

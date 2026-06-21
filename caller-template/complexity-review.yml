@@ -1,0 +1,45 @@
+# Copy this file to your repo's .github/workflows/complexity-review.yml
+#
+# Prerequisites:
+#   1. Install the art-release GitHub App on the repo (https://github.com/apps/art-release)
+#   2. Add these secrets (org-level or per-repo):
+#      - ART_GCP_WIF_PROVIDER  (GCP Workload Identity Federation provider)
+#      - ART_GCP_PROJECT_ID    (GCP project with Claude models enabled)
+#      - ART_APP_ID            (art-release GitHub App ID)
+#      - ART_APP_PRIVATE_KEY   (art-release GitHub App private key)
+#
+# Usage (on any open PR):
+#   /complexity-review  - Review PR diff for over-engineering
+
+name: Complexity Review
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  complexity-review:
+    if: >-
+      github.event_name == 'issue_comment'
+        && github.event.issue.pull_request
+        && github.event.comment.user.type != 'Bot'
+        && (
+          github.event.comment.author_association == 'OWNER'
+          || github.event.comment.author_association == 'MEMBER'
+          || github.event.comment.author_association == 'COLLABORATOR'
+        )
+    uses: Benkapner/AI-repo-tools/.github/workflows/reusable-complexity-review.yml@main
+    permissions:
+      pull-requests: write
+      issues: write
+      id-token: write
+    with:
+      comment_body: ${{ github.event.comment.body }}
+      comment_user: ${{ github.event.comment.user.login }}
+      pr_number: ${{ github.event.issue.number }}
+      repo: ${{ github.repository }}
+    secrets:
+      GCP_WIF_PROVIDER: ${{ secrets.ART_GCP_WIF_PROVIDER }}
+      GCP_PROJECT_ID: ${{ secrets.ART_GCP_PROJECT_ID }}
+      APP_ID: ${{ secrets.ART_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.ART_APP_PRIVATE_KEY }}
