@@ -2,11 +2,12 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Generic release script: bump version, write changelog entries, commit, and tag.
+"""Generic release script: bump version, write changelog entries, commit, tag, and create GitHub Release.
 
 Usage:
-    python release.py --bump minor --entries entries.json
-    python release.py --bump patch --entries entries.json --dry-run
+    python release.py --entries entries.json
+    python release.py --entries entries.json --dry-run
+    python release.py --entries entries.json --create-github-release
 
 The entries JSON file should contain:
 {
@@ -17,7 +18,10 @@ The entries JSON file should contain:
     ]
 }
 
-If --bump is not provided, bump_type from the JSON is used.
+If no version file (pyproject.toml / package.json) is found, the script
+creates a tag-only release starting from v0.1.0.
+
+If CHANGELOG.md does not exist, it is left alone (not created).
 """
 
 from __future__ import annotations
@@ -99,6 +103,18 @@ def bump_version(current: str, bump_type: str) -> str:
     return ".".join(str(p) for p in parts)
 
 
+def get_latest_tag(root: Path) -> str | None:
+    result = subprocess.run(
+        ["git", "describe", "--tags", "--abbrev=0"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return result.stdout.strip()
+    return None
+
+
 def update_changelog(
     changelog: Path,
     new_version: str,
@@ -106,11 +122,8 @@ def update_changelog(
     dry_run: bool,
 ) -> bool:
     if not changelog.is_file():
-        if dry_run:
-            print("  [dry-run] Would create CHANGELOG.md")
-            return True
-        initial = "# Changelog\n\nAll notable changes to this project will be documented in this file.\n\n## [Unreleased]\n"
-        changelog.write_text(initial)
+        print("  No CHANGELOG.md found, skipping changelog update.")
+        return False
 
     text = changelog.read_text()
 
@@ -183,7 +196,33 @@ def update_changelog(
     return True
 
 
-def git_commit_and_tag(root: Path, version_file: Path, changelog: Path, new_version: str, dry_run: bool) -> None:
+def format_release_notes(entries: list[dict[str, str]]) -> str:
+    sections: dict[str, list[str]] = {}
+    for entry in entries:
+        section = entry["section"]
+        sections.setdefault(section, []).append(entry["description"])
+
+    section_order = ["Added", "Changed", "Fixed", "Removed"]
+    ordered = [s for s in section_order if s in sections]
+    ordered += [s for s in sections if s not in section_order]
+
+    lines = []
+    for section in ordered:
+        lines.append(f"### {section}")
+        for desc in sections[section]:
+            lines.append(f"- {desc}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def git_commit_and_tag(
+    root: Path,
+    version_file: Path | None,
+    changelog: Path,
+    new_version: str,
+    changelog_updated: bool,
+    dry_run: bool,
+) -> None:
     tag = f"v{new_version}"
     msg = f"release: {tag}"
 
@@ -192,23 +231,48 @@ def git_commit_and_tag(root: Path, version_file: Path, changelog: Path, new_vers
         print(f"  [dry-run] Would create tag: {tag}")
         return
 
-    subprocess.run(
-        ["git", "add", str(version_file), str(changelog)],
-        cwd=root,
-        check=True,
-    )
-    subprocess.run(
-        ["git", "commit", "-m", msg],
-        cwd=root,
-        check=True,
-    )
+    files_to_add = []
+    if version_file and version_file.is_file():
+        files_to_add.append(str(version_file))
+    if changelog_updated and changelog.is_file():
+        files_to_add.append(str(changelog))
+
+    if files_to_add:
+        subprocess.run(
+            ["git", "add"] + files_to_add,
+            cwd=root,
+            check=True,
+        )
+        subprocess.run(
+            ["git", "commit", "-m", msg],
+            cwd=root,
+            check=True,
+        )
+
     subprocess.run(
         ["git", "tag", "-a", tag, "-m", msg],
         cwd=root,
         check=True,
     )
-    print(f"\n  Committed and tagged {tag}.")
-    print(f"  Push with: git push origin main --tags")
+    print(f"\n  Tagged {tag}.")
+
+
+def create_github_release(
+    root: Path,
+    tag: str,
+    release_notes: str,
+    dry_run: bool,
+) -> None:
+    if dry_run:
+        print(f"  [dry-run] Would create GitHub Release for {tag}")
+        return
+
+    subprocess.run(
+        ["gh", "release", "create", tag, "--title", tag, "--notes", release_notes],
+        cwd=root,
+        check=True,
+    )
+    print(f"  Created GitHub Release: {tag}")
 
 
 def main() -> None:
@@ -218,6 +282,7 @@ def main() -> None:
     parser.add_argument("--root", default=".", help="Repository root directory.")
     parser.add_argument("--dry-run", action="store_true", help="Preview without changing files.")
     parser.add_argument("--no-commit", action="store_true", help="Update files but skip git.")
+    parser.add_argument("--create-github-release", action="store_true", help="Create a GitHub Release after tagging.")
     args = parser.parse_args()
 
     root = Path(args.root).resolve()
@@ -230,27 +295,44 @@ def main() -> None:
     entries = entries_data.get("entries", [])
 
     version_file = detect_version_file(root)
-    if not version_file:
-        sys.exit(f"No version file found in {root}. Supported: {', '.join(SUPPORTED_VERSION_FILES)}")
 
-    current = read_version(version_file)
-    new_version = bump_version(current, bump_type)
+    if version_file:
+        current = read_version(version_file)
+        new_version = bump_version(current, bump_type)
+        print(f"Release: {current} -> {new_version} ({version_file.name})")
+    else:
+        latest_tag = get_latest_tag(root)
+        if latest_tag:
+            current = latest_tag.lstrip("v")
+            new_version = bump_version(current, bump_type)
+        else:
+            current = "0.0.0"
+            new_version = bump_version(current, bump_type)
+        print(f"Release: {current} -> {new_version} (tag-only, no version file)")
 
-    print(f"Release: {current} -> {new_version} ({version_file.name})")
     print()
 
-    print("1. Updating version...")
-    write_version(version_file, new_version, args.dry_run)
+    if version_file:
+        print("1. Updating version...")
+        write_version(version_file, new_version, args.dry_run)
+    else:
+        print("1. No version file found, skipping version bump.")
 
     print("2. Updating changelog...")
     changelog = root / "CHANGELOG.md"
-    update_changelog(changelog, new_version, entries, args.dry_run)
+    changelog_updated = update_changelog(changelog, new_version, entries, args.dry_run)
 
     if not args.no_commit:
         print("3. Committing and tagging...")
-        git_commit_and_tag(root, version_file, changelog, new_version, args.dry_run)
+        git_commit_and_tag(root, version_file, changelog, new_version, changelog_updated, args.dry_run)
     else:
         print("3. Skipping git commit/tag (--no-commit).")
+
+    if args.create_github_release:
+        print("4. Creating GitHub Release...")
+        tag = f"v{new_version}"
+        release_notes = format_release_notes(entries)
+        create_github_release(root, tag, release_notes, args.dry_run)
 
     print("\nDone.")
 

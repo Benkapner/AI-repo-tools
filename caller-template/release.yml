@@ -2,12 +2,16 @@
 #
 # Prerequisites:
 #   1. Install the art-release GitHub App (https://github.com/apps/art-release)
-#   2. Add these repo secrets:
-#      - GEMINI_API_KEY       (Gemini API key)
-#      - ART_APP_ID           (art-release GitHub App ID: 4084662)
-#      - ART_APP_PRIVATE_KEY  (art-release GitHub App private key)
-#   3. Ensure your repo has a version in pyproject.toml or package.json
-#   4. If using branch protection, add art-release[bot] to the bypass list
+#   2. Add these repo secrets (via `art setup` CLI or manually):
+#      - ART_GCP_PROJECT_ID     (GCP project ID for Vertex AI)
+#      - ART_GCP_WIF_PROVIDER   (GCP Workload Identity Federation provider)
+#      - ART_APP_ID             (art-release GitHub App ID)
+#      - ART_APP_PRIVATE_KEY    (art-release GitHub App private key)
+#   3. Add this repo variable:
+#      - ART_GCP_REGION         (GCP region, e.g. us-east5)
+#   4. Ensure your repo has a version in pyproject.toml or package.json
+#      (optional: tag-only releases work without a version file)
+#   5. If using branch protection, add art-release[bot] to the bypass list
 #
 # Usage (on any merged PR):
 #   /art-release          - Propose changelog entries and version bump
@@ -36,13 +40,16 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
+      id-token: write
     with:
       comment_body: ${{ github.event.comment.body }}
       comment_user: ${{ github.event.comment.user.login }}
       pr_number: ${{ github.event.issue.number }}
       repo: ${{ github.repository }}
       labels_json: ${{ toJSON(github.event.issue.labels.*.name) }}
+      gcp_region: ${{ vars.ART_GCP_REGION }}
     secrets:
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GCP_PROJECT_ID: ${{ secrets.ART_GCP_PROJECT_ID }}
+      GCP_WIF_PROVIDER: ${{ secrets.ART_GCP_WIF_PROVIDER }}
       APP_ID: ${{ secrets.ART_APP_ID }}
       APP_PRIVATE_KEY: ${{ secrets.ART_APP_PRIVATE_KEY }}

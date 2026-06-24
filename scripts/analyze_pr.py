@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["google-genai>=1.0"]
+# dependencies = ["anthropic[vertex]>=0.40"]
 # ///
 """Analyze a PR diff and propose changelog entries + version bump type.
 
@@ -21,7 +21,8 @@ Usage:
         --user-feedback "remove the second entry" \
         --output proposal.json
 
-Requires GEMINI_API_KEY environment variable.
+Requires ANTHROPIC_VERTEX_PROJECT_ID and CLOUD_ML_REGION environment variables.
+GCP credentials via GOOGLE_APPLICATION_CREDENTIALS (set by WIF auth).
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import sys
 from pathlib import Path
 
 PROMPT_TEMPLATE = Path(__file__).resolve().parent.parent / "prompts" / "release-analyze.md"
-MODEL = "gemini-3.1-pro-preview"
+MODEL = "claude-sonnet-4-6-20250514"
 MAX_DIFF_CHARS = 100_000
 
 
@@ -62,20 +63,27 @@ def build_revision_context(previous_proposal: str | None, user_feedback: str | N
 
 
 def call_llm(prompt: str) -> str:
-    from google import genai
-    from google.genai import types
+    import anthropic
 
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        sys.exit("Set GEMINI_API_KEY environment variable.")
+    project_id = os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID")
+    region = os.environ.get("CLOUD_ML_REGION")
 
-    client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config=types.GenerateContentConfig(temperature=0.2),
+    if not project_id:
+        sys.exit("Set ANTHROPIC_VERTEX_PROJECT_ID environment variable.")
+    if not region:
+        sys.exit("Set CLOUD_ML_REGION environment variable.")
+
+    client = anthropic.AnthropicVertex(
+        region=region,
+        project_id=project_id,
     )
-    return response.text or ""
+    message = client.messages.create(
+        model=MODEL,
+        max_tokens=4096,
+        temperature=0.2,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return message.content[0].text
 
 
 def parse_response(text: str) -> dict:
@@ -91,6 +99,11 @@ def parse_response(text: str) -> dict:
 
 
 def validate_proposal(data: dict) -> None:
+    if data.get("skip_release"):
+        if "skip_reason" not in data:
+            sys.exit("LLM response has skip_release=true but missing 'skip_reason' field.")
+        return
+
     if "bump_type" not in data:
         sys.exit("LLM response missing 'bump_type' field.")
     if data["bump_type"] not in ("patch", "minor", "major"):
@@ -129,7 +142,7 @@ def main() -> None:
         pr_diff=pr_diff,
     )
 
-    print("Calling Gemini...", file=sys.stderr)
+    print("Calling Claude on Vertex AI...", file=sys.stderr)
     response_text = call_llm(prompt)
 
     proposal = parse_response(response_text)
