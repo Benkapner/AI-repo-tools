@@ -1,0 +1,29 @@
+name: Harness Eval
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "CLAUDE.md"
+      - "skills/**"
+      - "commands/**"
+      - ".claude/**"
+      - ".mcp.json"
+  pull_request:
+    paths:
+      - "CLAUDE.md"
+      - "skills/**"
+      - "commands/**"
+      - ".claude/**"
+      - ".mcp.json"
+
+permissions:
+  security-events: write
+  contents: read
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: redhat-community-ai-tools/harness-eval/.github/actions/harness-eval@main
