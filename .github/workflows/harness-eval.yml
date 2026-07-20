@@ -1,4 +1,4 @@
-name: Harness Eval
+name: Harness Checks
 
 on:
   push:
@@ -23,7 +23,7 @@ permissions:
   pull-requests: write
 
 jobs:
-  eval:
+  lint-and-security:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
